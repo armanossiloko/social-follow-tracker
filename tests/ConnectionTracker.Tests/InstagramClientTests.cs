@@ -136,6 +136,79 @@ public class InstagramClientTests
     }
 
     [Fact]
+    public async Task Search_looks_within_the_list()
+    {
+        var handler = new FakeHandler(Json("""{"users": [{"pk": 7, "username": "Hajrudin97"}], "status": "ok"}"""));
+
+        var people = await Client(handler).SearchListAsync(ConnectionList.Following, "hajrudin97");
+
+        Assert.Equal([new Person("hajrudin97", null, "7")], people);
+        Assert.Equal("/api/v1/friendships/12345/following/?count=50&query=hajrudin97", handler.Requests[0].RequestUri!.PathAndQuery);
+    }
+
+    private static Snapshot Previous(List<Person> followers, List<Person> following) => new()
+    {
+        TakenAt = DateTimeOffset.UnixEpoch,
+        Source = SnapshotSource.Fetch,
+        Followers = followers,
+        Following = following,
+    };
+
+    [Fact]
+    public async Task Someone_skipped_while_paging_is_put_back()
+    {
+        // The following list lost "ben" at a page boundary; searching the list finds him.
+        var handler = new FakeHandler(
+            Json("""{"status": "ok"}"""),
+            Json("""{"users": [{"pk": 1, "username": "ann"}], "status": "ok"}"""),
+            Json("""{"users": [{"pk": 1, "username": "ann"}], "status": "ok"}"""),
+            Json("""{"users": [{"pk": 2, "username": "ben", "full_name": "Ben B"}], "status": "ok"}"""));
+        var previous = Previous([new("ann", Pk: "1")], [new("ann", Pk: "1"), new("ben", Pk: "2")]);
+
+        var snap = await InstagramFetcher.FetchAsync(Client(handler), previous, NullLogger.Instance);
+
+        Assert.Equal(["ann", "ben"], snap.Following.Select(p => p.Username).Order());
+        Assert.Contains("query=ben", handler.Requests[3].RequestUri!.Query);
+        Assert.Equal(4, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task Someone_really_gone_stays_gone()
+    {
+        // "ben" renamed to "benny" (same id), so he isn't looked up; "cy" isn't found by the search, so he's gone.
+        var handler = new FakeHandler(
+            Json("""{"status": "ok"}"""),
+            Json("""{"users": [], "status": "ok"}"""),
+            Json("""{"users": [{"pk": 2, "username": "benny"}], "status": "ok"}"""),
+            Json("""{"users": [{"pk": 99, "username": "cyrus"}], "status": "ok"}"""));
+        var previous = Previous([], [new("ben", Pk: "2"), new("cy", Pk: "3")]);
+
+        var snap = await InstagramFetcher.FetchAsync(Client(handler), previous, NullLogger.Instance);
+
+        Assert.Equal(["benny"], snap.Following.Select(p => p.Username));
+        Assert.Contains("query=cy", handler.Requests[3].RequestUri!.Query);
+        Assert.Equal(4, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task A_big_gap_with_people_still_there_is_refused()
+    {
+        var before = Enumerable.Range(1, InstagramFetcher.MaxRechecks + 5).Select(i => new Person($"p{i}", Pk: $"{i}")).ToList();
+        var responses = new List<Func<HttpRequestMessage, HttpResponseMessage>>
+        {
+            Json("""{"status": "ok"}"""),
+            Json("""{"users": [], "status": "ok"}"""),
+            Json("""{"users": [{"pk": 1000, "username": "zed"}], "status": "ok"}"""),
+            Json("""{"users": [{"pk": 1, "username": "p1"}], "status": "ok"}"""), // first one looked up is still there
+        };
+        responses.AddRange(Enumerable.Repeat(Json("""{"users": [], "status": "ok"}"""), InstagramFetcher.MaxRechecks - 1));
+
+        var e = await Assert.ThrowsAsync<IncompleteFetchException>(() =>
+            InstagramFetcher.FetchAsync(Client(new FakeHandler([.. responses])), Previous([], before), NullLogger.Instance));
+        Assert.Contains("35 people were missing from following", e.Message);
+    }
+
+    [Fact]
     public void Small_shortfalls_are_tolerated_but_an_empty_list_is_not()
     {
         FetchGuard.Check("followers", got: 97, expected: 100, previousCount: 98); // deactivated accounts

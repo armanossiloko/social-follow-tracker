@@ -113,36 +113,63 @@ public sealed class InstagramClient
         }
     }
 
+    /// <remarks>
+    /// Pages are offset-based. If Instagram reorders the list between two page requests, someone can slip past the
+    /// page boundary and be missing from the result; <see cref="InstagramFetcher"/> double-checks anyone who seems gone.
+    /// </remarks>
     public async Task<List<Person>> GetListAsync(ConnectionList list, CancellationToken ct = default)
     {
-        var kind = list == ConnectionList.Followers ? "followers" : "following";
+        var kind = ListKind(list);
         var people = new Dictionary<string, Person>();
+        var repeats = 0;
         string? maxId = null;
         do
         {
-            var query = $"count={PageSize}";
-            if (list == ConnectionList.Followers) query += "&search_surface=follow_list_page";
+            var query = ListQuery(list);
             if (maxId is not null) query += "&max_id=" + Uri.EscapeDataString(maxId);
 
             using var doc = await GetAsync($"/api/v1/friendships/{UserId}/{kind}/?{query}", ct);
             var root = doc.RootElement;
-            if (root.TryGetProperty("users", out var users))
-            {
-                foreach (var u in users.EnumerateArray())
+            foreach (var person in Users(root))
+                if (!people.TryAdd(person.Username, person))
                 {
-                    var username = Usernames.Normalize(u.GetProperty("username").GetString()!);
-                    var fullName = u.TryGetProperty("full_name", out var fn) ? fn.GetString() : null;
-                    var pk = u.TryGetProperty("pk", out var pkEl) ? pkEl.ToString() : null;
-                    people[username] = new Person(username, string.IsNullOrEmpty(fullName) ? null : fullName, pk);
+                    people[person.Username] = person;
+                    repeats++;
                 }
-            }
             maxId = root.TryGetProperty("next_max_id", out var next) && next.ValueKind is not JsonValueKind.Null
                 ? next.ToString()
                 : null;
             if (maxId is { Length: 0 }) maxId = null;
             _log.LogInformation("{Kind}: {Count} so far", kind, people.Count);
         } while (maxId is not null);
+        if (repeats > 0)
+            _log.LogWarning("{Kind}: {Repeats} people came back on two pages; the list shifted while it was being read", kind, repeats);
         return [.. people.Values];
+    }
+
+    /// <summary>People on the list whose username or name matches <paramref name="search"/>, as the list's search box finds them.</summary>
+    public async Task<List<Person>> SearchListAsync(ConnectionList list, string search, CancellationToken ct = default)
+    {
+        var query = ListQuery(list) + "&query=" + Uri.EscapeDataString(search);
+        using var doc = await GetAsync($"/api/v1/friendships/{UserId}/{ListKind(list)}/?{query}", ct);
+        return [.. Users(doc.RootElement)];
+    }
+
+    private static string ListKind(ConnectionList list) => list == ConnectionList.Followers ? "followers" : "following";
+
+    private static string ListQuery(ConnectionList list) =>
+        $"count={PageSize}" + (list == ConnectionList.Followers ? "&search_surface=follow_list_page" : "");
+
+    private static IEnumerable<Person> Users(JsonElement root)
+    {
+        if (!root.TryGetProperty("users", out var users)) yield break;
+        foreach (var u in users.EnumerateArray())
+        {
+            var username = Usernames.Normalize(u.GetProperty("username").GetString()!);
+            var fullName = u.TryGetProperty("full_name", out var fn) ? fn.GetString() : null;
+            var pk = u.TryGetProperty("pk", out var pkEl) ? pkEl.ToString() : null;
+            yield return new Person(username, string.IsNullOrEmpty(fullName) ? null : fullName, pk);
+        }
     }
 
     /// <summary>Cheap request that fails with <see cref="SessionExpiredException"/> if the cookie is bad.</summary>
