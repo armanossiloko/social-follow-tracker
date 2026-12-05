@@ -74,11 +74,10 @@ public sealed class TrackerJobs(
     {
         try
         {
-            var previous = await repo.LatestCountsAsync(platform, ct);
             var snapshot = platform switch
             {
-                Platforms.Instagram => await FetchInstagramAsync(previous, ct),
-                Platforms.Steam => await FetchSteamAsync(previous, ct),
+                Platforms.Instagram => await FetchInstagramAsync(await repo.LatestAsync(platform, ct), ct),
+                Platforms.Steam => await FetchSteamAsync(await repo.LatestCountsAsync(platform, ct), ct),
                 _ => throw new ArgumentException($"{platform} can't be fetched.", nameof(platform)),
             };
             await repo.SaveAsync(snapshot, ct);
@@ -104,7 +103,7 @@ public sealed class TrackerJobs(
         }
     }
 
-    private async Task<Snapshot> FetchInstagramAsync(ListCounts? previous, CancellationToken ct)
+    private async Task<Snapshot> FetchInstagramAsync(Snapshot? previous, CancellationToken ct)
     {
         var sessionId = await instagram.GetSessionIdAsync(ct) ?? throw new InstagramException("No session cookie stored.");
         return await InstagramFetcher.FetchAsync(instagramClients.Create(sessionId), previous, log, ct);

@@ -77,6 +77,29 @@ public sealed class SnapshotRepository(TrackerDb db)
             counts.GetValueOrDefault(ConnectionList.Friends));
     }
 
+    /// <summary>The platform's latest fetched snapshot (falling back to any), to sanity-check the next fetch against.</summary>
+    public async Task<Snapshot?> LatestAsync(string platform, CancellationToken ct)
+    {
+        var row = await db.Snapshots.AsNoTracking().Where(s => s.Platform == platform)
+            .OrderByDescending(s => s.Source == SnapshotSource.Fetch).ThenByDescending(s => s.TakenAt)
+            .Include(s => s.Entries).FirstOrDefaultAsync(ct);
+        if (row is null) return null;
+        var people = row.Entries.ToLookup(e => e.List, e => new Person(e.Username, e.FullName, e.Pk, e.FollowedAt));
+        return new Snapshot
+        {
+            Platform = row.Platform,
+            TakenAt = row.TakenAt,
+            Source = row.Source,
+            SourceRef = row.SourceRef,
+            FollowersExpected = row.FollowersExpected,
+            FollowingExpected = row.FollowingExpected,
+            Followers = [.. people[ConnectionList.Followers]],
+            Following = [.. people[ConnectionList.Following]],
+            Friends = [.. people[ConnectionList.Friends]],
+            RemovedFriends = [.. people[ConnectionList.RemovedFriends]],
+        };
+    }
+
     public Task<bool> IsImportedAsync(string sha256, CancellationToken ct) =>
         db.ImportedFiles.AnyAsync(f => f.Sha256 == sha256, ct);
 
